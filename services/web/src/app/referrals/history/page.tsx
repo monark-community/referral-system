@@ -9,8 +9,8 @@ import { ResponsiveShell } from "@/components/layout/responsive-shell";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { useInvites, useReferralRewardHistory } from "@/lib/api/hooks";
-import { useMyCampaigns, useMyDirectRewards } from "@/lib/api/campaign-hooks";
-import type { DirectRewardEvent, MyCampaigns } from "@/lib/api/campaigns";
+import { useMyCampaigns, useMyDirectRewards, useMyPreVerifiedRewards } from "@/lib/api/campaign-hooks";
+import { campaignRewards, type CampaignRewardEntry, type DirectRewardEvent } from "@/lib/api/campaigns";
 import type { Invite, ReferralReward } from "@/lib/api/user";
 import { formatNativeAmount } from "@/lib/native-amount";
 
@@ -77,7 +77,7 @@ function RewardItem({ reward }: { reward: ReferralReward }) {
   );
 }
 
-function CampaignRewardItem({ item }: { item: MyCampaigns["joined"][number] }) {
+function CampaignRewardItem({ item }: { item: CampaignRewardEntry }) {
   const { campaign, fulfillment } = item;
   const native = campaign.reward.type === "DIRECT";
   return (
@@ -126,14 +126,15 @@ export default function InvitesHistoryPage() {
   const { data: rewardsData, isLoading: rewardsLoading } = useReferralRewardHistory();
   const { data: campaignsData, isLoading: campaignsLoading } = useMyCampaigns();
   const { data: nativeData, isLoading: nativeLoading } = useMyDirectRewards();
+  const { data: preVerifiedData, isLoading: preVerifiedLoading } = useMyPreVerifiedRewards();
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<number>(-1);
 
   const inviteData = invitesData?.invites ?? [];
   const rewardData = rewardsData?.rewardHistory ?? [];
-  const joinedCampaigns = campaignsData?.joined ?? [];
+  const joinedCampaigns = campaignRewards(campaignsData, preVerifiedData);
   const nativeHistory = nativeData?.history ?? [];
-  const loading = (isLoading && !invitesData) || (rewardsLoading && !rewardsData) || (campaignsLoading && !campaignsData) || (nativeLoading && !nativeData);
+  const loading = (isLoading && !invitesData) || (rewardsLoading && !rewardsData) || (campaignsLoading && !campaignsData) || (nativeLoading && !nativeData) || (preVerifiedLoading && !preVerifiedData);
   const search = searchQuery.trim().toLowerCase();
   const match = (...values: Array<string | null | undefined>) => !search || values.some((value) => value?.toLowerCase().includes(search));
 

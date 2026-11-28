@@ -5,9 +5,14 @@
 import { apiClient } from "@/lib/api/client";
 import { walletAuth, getCurrentUser, logout } from "@/lib/api/auth";
 import {
+  addCampaignWinners,
+  getCampaignWinners,
   getMyDirectRewards,
+  getMyPreVerifiedRewards,
+  getMyWinnerEntry,
   prepareCampaignFunding,
   prepareDirectRewardWithdrawal,
+  removeCampaignWinner,
 } from "@/lib/api/campaigns";
 import {
   updateProfile,
@@ -143,4 +148,33 @@ test("prepareDirectRewardWithdrawal can redirect to another address", async () =
       body: JSON.stringify({ destination: "0x1234" }),
     },
   );
+});
+
+test("the winners calls read the list, one's own entry, and every reward to claim", async () => {
+  await getCampaignWinners("campaign-1");
+  await getMyWinnerEntry("campaign-1");
+  await getMyPreVerifiedRewards();
+
+  expect(mockApiClient.mock.calls).toEqual([
+    ["/campaigns/campaign-1/winners"],
+    ["/campaigns/campaign-1/winners/me"],
+    ["/campaigns/rewards/pre-verified/me"],
+  ]);
+});
+
+test("addCampaignWinners posts the wallets to add", async () => {
+  await addCampaignWinners("campaign-1", [{ walletAddress: "0x1234", label: "Late entry" }]);
+
+  expect(mockApiClient).toHaveBeenCalledWith("/campaigns/campaign-1/winners", {
+    method: "POST",
+    body: JSON.stringify({ winners: [{ walletAddress: "0x1234", label: "Late entry" }] }),
+  });
+});
+
+test("removeCampaignWinner deletes one wallet from the list", async () => {
+  await removeCampaignWinner("campaign-1", "winner-1");
+
+  expect(mockApiClient).toHaveBeenCalledWith("/campaigns/campaign-1/winners/winner-1", {
+    method: "DELETE",
+  });
 });

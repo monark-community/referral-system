@@ -32,10 +32,16 @@ const PointsChart = dynamic(
   }
 );
 import { ResponsiveShell } from "@/components/layout/responsive-shell";
+import { RewardsToClaim } from "@/components/campaigns/winner-claim";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/auth-context";
 import { useInvites, useReferralRewardHistory } from "@/lib/api/hooks";
-import { useMyCampaigns, useMyDirectRewards } from "@/lib/api/campaign-hooks";
+import {
+  useMyCampaigns,
+  useMyDirectRewards,
+  useMyPreVerifiedRewards,
+} from "@/lib/api/campaign-hooks";
+import { campaignRewards } from "@/lib/api/campaigns";
 import { formatPoints } from "@/lib/utils";
 import { formatNativeAmount } from "@/lib/native-amount";
 import type { Invite } from "@/lib/api/user";
@@ -301,6 +307,7 @@ export default function ReferralsPage() {
   const { data: rewardsData } = useReferralRewardHistory();
   const { data: campaignsData } = useMyCampaigns();
   const { data: nativeRewardsData } = useMyDirectRewards();
+  const { data: preVerifiedData } = useMyPreVerifiedRewards();
   const queryClient = useQueryClient();
   const [mounted, setMounted] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
@@ -394,6 +401,9 @@ export default function ReferralsPage() {
           </div>
         )}
 
+        {/* Rewards won in pre-verified campaigns; hidden when there are none */}
+        <RewardsToClaim />
+
         {/* Desktop Layout */}
         <div className="hidden lg:block space-y-5">
           {/* Top row: chart + share */}
@@ -403,7 +413,7 @@ export default function ReferralsPage() {
                 earnedPoints={userData.earnedPoints}
                 pendingPoints={userData.pendingPoints}
                 referralRewards={rewardsData?.rewardHistory ?? []}
-                joinedCampaigns={campaignsData?.joined ?? []}
+                joinedCampaigns={campaignRewards(campaignsData, preVerifiedData)}
                 nativeRewards={nativeRewardsData?.history ?? []}
                 nativeBalanceWei={nativeRewardsData?.balanceWei ?? "0"}
               />

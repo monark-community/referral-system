@@ -8,8 +8,8 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import InvitesHistoryPage from "@/app/referrals/history/page";
 import { useInvites, useReferralRewardHistory } from "@/lib/api/hooks";
-import { useMyCampaigns, useMyDirectRewards } from "@/lib/api/campaign-hooks";
-import type { DirectRewardEvent, MyCampaigns } from "@/lib/api/campaigns";
+import { useMyCampaigns, useMyDirectRewards, useMyPreVerifiedRewards } from "@/lib/api/campaign-hooks";
+import type { DirectRewardEvent, MyCampaigns, PreVerifiedReward } from "@/lib/api/campaigns";
 import type { Invite, ReferralReward } from "@/lib/api/user";
 import { buildInvite, buildReward, buildUser } from "../../fixtures";
 
@@ -24,6 +24,7 @@ jest.mock("@/lib/api/hooks", () => ({
 jest.mock("@/lib/api/campaign-hooks", () => ({
   useMyCampaigns: jest.fn(),
   useMyDirectRewards: jest.fn(),
+  useMyPreVerifiedRewards: jest.fn(),
 }));
 
 const PENDING = 0;
@@ -46,6 +47,7 @@ function campaignReward(
       isSystem: false,
       owner: { name: "Owner", walletAddress: "0xowner" },
       category: "COMMUNITY",
+      verificationType: "MANUAL",
       reward,
       maxCompletions: 10,
       spotsLeft: 4,
@@ -97,12 +99,14 @@ function renderPage({
   rewards = [],
   campaigns = [],
   nativeRewards = [],
+  preVerified = [],
   loading = false,
 }: {
   invites?: Invite[];
   rewards?: ReferralReward[];
   campaigns?: MyCampaigns["joined"];
   nativeRewards?: DirectRewardEvent[];
+  preVerified?: PreVerifiedReward[];
   loading?: boolean;
 } = {}) {
   jest.mocked(useInvites).mockReturnValue({
@@ -126,7 +130,40 @@ function renderPage({
     },
     isLoading: loading,
   } as unknown as ReturnType<typeof useMyDirectRewards>);
+  jest.mocked(useMyPreVerifiedRewards).mockReturnValue({
+    data: loading ? undefined : { rewards: preVerified },
+    isLoading: loading,
+  } as unknown as ReturnType<typeof useMyPreVerifiedRewards>);
   render(<InvitesHistoryPage />);
+}
+
+// The same campaign, won through a pre-verified list instead of a submission
+function preVerifiedReward(
+  reward: Parameters<typeof campaignReward>[0],
+  winner: Partial<PreVerifiedReward["winner"]> = {},
+): PreVerifiedReward {
+  const { campaign } = campaignReward(reward);
+  return {
+    campaign: { ...campaign, verificationType: "PRE_VERIFIED", isPrivate: true },
+    winner: {
+      id: "winner-1",
+      campaignId: campaign.id,
+      walletAddress: "0x1111111111111111111111111111111111111111",
+      status: "REWARDED",
+      completerReward: reward.type === "POINTS" ? reward.completerPoints : reward.completerRewardWei,
+      chainId: 31337,
+      createdAt: "2026-10-30T00:00:00.000Z",
+      reservedAt: "2026-10-31T00:00:00.000Z",
+      claimedAt: "2026-11-01T00:00:00.000Z",
+      rewardedAt: "2026-11-01T00:00:00.000Z",
+      reservation: null,
+      claim: null,
+      reward: { transactionHash: "0xclaim", blockNumber: "100", logIndex: 2 },
+      state: "CLAIMED",
+      chain: null,
+      ...winner,
+    },
+  };
 }
 
 function section(name: string) {
@@ -290,4 +327,38 @@ test("filter tabs narrow the list to one status", async () => {
   await userEvent.click(screen.getByRole("button", { name: "All" }));
   expect(screen.getByText("Bob")).toBeInTheDocument();
   expect(screen.getByText("Carol")).toBeInTheDocument();
+});
+
+test("shows a claimed pre-verified reward by its campaign, and leaves out one not claimed yet", () => {
+  const points = { type: "POINTS", completerPoints: 500, referralPoolPoints: 0 } as const;
+  renderPage({
+    preVerified: [
+      preVerifiedReward(points),
+      {
+        ...preVerifiedReward(points, { id: "winner-2", status: "RESERVED", state: "CLAIMABLE", rewardedAt: null, reward: null }),
+        campaign: { ...preVerifiedReward(points).campaign, title: "Not claimed yet" },
+      },
+    ],
+  });
+
+  expect(row("Earned", "Community launch")).toHaveTextContent("500 Points Earned");
+  expect(screen.queryByText("Not claimed yet")).not.toBeInTheDocument();
+});
+
+test("does not repeat a claimed Direct reward as its native accrual", () => {
+  renderPage({
+    preVerified: [preVerifiedReward({
+      type: "DIRECT",
+      completerRewardWei: "1000000000000000000",
+      referralPoolWei: "0",
+      rewardPerRunWei: "1000000000000000000",
+      initialFundingRuns: 1,
+      initialFundingWei: "1000000000000000000",
+    })],
+    nativeRewards: [nativeReward({ transactionHash: "0xclaim", amountWei: "1000000000000000000" })],
+  });
+
+  const earned = section("Earned");
+  expect(within(earned).getByText("Community launch")).toBeInTheDocument();
+  expect(within(earned).queryByText("Native-chain reward")).not.toBeInTheDocument();
 });

@@ -102,8 +102,7 @@ The board shows the four public published campaigns, plus the built-in referral 
 | Publishing a campaign | As Steve, open the draft **Share Our Launch Post** and publish it | It appears on the board |
 | Approving a submission | As Steve, approve Erin's submission on **Follow Us on X** | Erin +100, Carol +40, Bob +10 |
 | Completing a campaign | As Frank, submit to **Follow Us on X**, then approve it as Steve | Frank +100, Alice +40, Bob +10 |
-
-The pre-verified draft can be published, but reserving and claiming winners has no screens yet.
+| A pre-verified campaign | As Steve, publish **Pre-Selected Prize Winners**, confirm Wendy and Alice in its Winners section, then log in as a winner and claim from the dashboard | Wendy +400, or Alice +400 and Bob +100 |
 
 ## Changing the data
 

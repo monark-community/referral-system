@@ -59,6 +59,7 @@ const campaign: Campaign = {
   isSystem: false,
   owner: { name: "Dave", walletAddress: "0xdave" },
   category: "COMMUNITY",
+  verificationType: "MANUAL",
   reward: { type: "POINTS", completerPoints: 30, referralPoolPoints: 10 },
   maxCompletions: 50,
   spotsLeft: 49,

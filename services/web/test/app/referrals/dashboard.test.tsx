@@ -10,13 +10,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import ReferralsPage from "@/app/referrals/page";
 import { useAuth } from "@/contexts/auth-context";
 import { useInvites, useReferralRewardHistory } from "@/lib/api/hooks";
-import { useMyCampaigns, useMyDirectRewards } from "@/lib/api/campaign-hooks";
+import { useMyCampaigns, useMyDirectRewards, useMyPreVerifiedRewards } from "@/lib/api/campaign-hooks";
+import type { PreVerifiedReward } from "@/lib/api/campaigns";
 import type { User } from "@/lib/api/auth";
 import type { Invite } from "@/lib/api/user";
 import { buildInvite, buildUser } from "../../fixtures";
 
 const mockPush = jest.fn();
 const mockRefreshUser = jest.fn();
+const mockSend = jest.fn();
+const mockRefetchRewards = jest.fn();
+const mockRefreshCampaigns = jest.fn();
 
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }));
 jest.mock("@/contexts/auth-context", () => ({ useAuth: jest.fn() }));
@@ -27,6 +31,12 @@ jest.mock("@/lib/api/hooks", () => ({
 jest.mock("@/lib/api/campaign-hooks", () => ({
   useMyCampaigns: jest.fn(),
   useMyDirectRewards: jest.fn(),
+  useMyPreVerifiedRewards: jest.fn(),
+  useRefreshCampaigns: () => mockRefreshCampaigns,
+}));
+jest.mock("@/hooks/use-campaign-transaction", () => ({
+  useCampaignTransaction: () => ({ send: mockSend, phase: "idle", busy: false }),
+  campaignError: (error: Error) => error.message,
 }));
 jest.mock("@/lib/api/user", () => ({
   createPrivateInvite: jest.fn(),
@@ -46,7 +56,11 @@ jest.mock(
 jest.mock("@/components/layout/responsive-shell", () => ({
   ResponsiveShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
-jest.mock("@/components/referral/points-chart", () => ({ PointsChart: () => null }));
+jest.mock("@/components/referral/points-chart", () => ({
+  PointsChart: ({ joinedCampaigns }: { joinedCampaigns: { campaign: { title: string } }[] }) => (
+    <div data-testid="chart-campaigns">{joinedCampaigns.map(({ campaign }) => campaign.title).join(", ")}</div>
+  ),
+}));
 jest.mock("@/components/referral/referral-qr-code", () => ({ ReferralQRCode: () => null }));
 jest.mock("@/components/referral/referral-link-card", () => ({ ReferralLinkCard: () => null }));
 jest.mock("@/components/onboarding", () => ({
@@ -54,10 +68,46 @@ jest.mock("@/components/onboarding", () => ({
     isOpen ? <div role="dialog">{`onboarding step: ${step}`}</div> : null,
 }));
 
+function mockPreVerified(rewards: PreVerifiedReward[], isError = false) {
+  jest.mocked(useMyPreVerifiedRewards).mockReturnValue({
+    data: isError ? undefined : { rewards },
+    isError,
+    refetch: mockRefetchRewards,
+  } as unknown as ReturnType<typeof useMyPreVerifiedRewards>);
+}
+
+function preVerifiedReward(
+  title: string,
+  winner: Partial<PreVerifiedReward["winner"]> = {},
+  reward: PreVerifiedReward["campaign"]["reward"] = { type: "POINTS", completerPoints: 500, referralPoolPoints: 0 },
+): PreVerifiedReward {
+  return {
+    campaign: {
+      id: title, key: title, title, description: "", status: "ACTIVE", isSystem: false,
+      owner: { name: "Steve", walletAddress: "0xsteve" }, category: "COMMUNITY", verificationType: "PRE_VERIFIED",
+      reward, maxCompletions: 2, spotsLeft: 2, isPrivate: true, endsAt: "2099-12-01T00:00:00.000Z",
+      publishedAt: "2026-11-01T00:00:00.000Z", createdAt: "2026-11-01T00:00:00.000Z",
+    },
+    winner: {
+      id: `winner-${title}`, campaignId: title, walletAddress: "0x1111111111111111111111111111111111111111",
+      status: "RESERVED", completerReward: null, chainId: 31337, createdAt: "2026-11-01T00:00:00.000Z",
+      reservedAt: "2026-11-02T00:00:00.000Z", claimedAt: null, rewardedAt: null, reservation: null, claim: null,
+      reward: null, state: "CLAIMABLE",
+      chain: {
+        chainId: 31337, contractAddress: "0xcontract",
+        functionName: "completePreVerifiedCampaignFulfillment", args: ["0xwinner"],
+      },
+      ...winner,
+    },
+  };
+}
+
 function renderPage({
   user = buildUser({ earnedPoints: 1500, pendingPoints: 200 }) as User | null,
   isLoading = false,
   invites = [] as Invite[],
+  preVerified = [] as PreVerifiedReward[],
+  preVerifiedError = false,
 } = {}) {
   jest.mocked(useAuth).mockReturnValue({
     user,
@@ -80,14 +130,16 @@ function renderPage({
       history: [],
     },
   } as unknown as ReturnType<typeof useMyDirectRewards>);
+  mockPreVerified(preVerified, preVerifiedError);
   const queryClient = new QueryClient();
   jest.spyOn(queryClient, "prefetchQuery");
-  render(
+  const page = () => (
     <QueryClientProvider client={queryClient}>
       <ReferralsPage />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { queryClient };
+  const { rerender } = render(page());
+  return { queryClient, rerender: () => rerender(page()) };
 }
 
 // Stat cards show a label with the value underneath
@@ -206,4 +258,96 @@ test("opens email verification for a user whose email is not verified", () => {
   renderPage({ user: buildUser({ emailVerified: false }) });
 
   expect(screen.getByRole("dialog")).toHaveTextContent("onboarding step: verify-email");
+});
+
+function rewardsCard() {
+  return screen.getByRole("region", { name: "Rewards to claim" });
+}
+
+test("hides Rewards to claim from someone who hasn't won anything", () => {
+  renderPage();
+
+  expect(screen.queryByText("Rewards to claim")).not.toBeInTheDocument();
+});
+
+test("hides Rewards to claim while it is still loading", () => {
+  const { rerender } = renderPage({ preVerified: [preVerifiedReward("Photo contest")] });
+  expect(rewardsCard()).toBeInTheDocument();
+
+  jest.mocked(useMyPreVerifiedRewards).mockReturnValue({
+    data: undefined,
+    isError: false,
+  } as unknown as ReturnType<typeof useMyPreVerifiedRewards>);
+  rerender();
+  expect(screen.queryByText(/rewards to claim/i)).not.toBeInTheDocument();
+});
+
+test("claims a reward from the dashboard", async () => {
+  const reward = preVerifiedReward("Photo contest");
+  renderPage({ preVerified: [reward] });
+
+  expect(rewardsCard()).toHaveTextContent("Photo contest");
+  expect(rewardsCard()).toHaveTextContent("500 points");
+  expect(rewardsCard()).toHaveTextContent("From Steve");
+  await userEvent.click(within(rewardsCard()).getByRole("button", { name: "Claim reward in wallet" }));
+
+  expect(mockSend).toHaveBeenCalledWith(reward.winner.chain);
+});
+
+test("lists unclaimed rewards first, and links a claimed Direct one to its balance", () => {
+  renderPage({
+    preVerified: [
+      preVerifiedReward(
+        "Old contest",
+        { status: "REWARDED", state: "CLAIMED", chain: null, completerReward: "3000000000000000", rewardedAt: "2026-11-03T00:00:00.000Z" },
+        {
+          type: "DIRECT", completerRewardWei: "3000000000000000", referralPoolWei: "0", rewardPerRunWei: "3000000000000000",
+          initialFundingRuns: 1, initialFundingWei: "3000000000000000",
+        },
+      ),
+      preVerifiedReward("Waiting contest", { state: "WAITING_FOR_FUNDS", chain: null }),
+    ],
+  });
+
+  const titles = within(rewardsCard()).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+  expect(titles).toEqual(["Waiting contest", "Old contest"]);
+  expect(rewardsCard()).toHaveTextContent("Waiting for the creator to add funds");
+  expect(rewardsCard()).toHaveTextContent("Claimed · 0.003 native currency added to your Direct balance");
+  expect(within(rewardsCard()).getByRole("link", { name: "View Direct balance" })).toHaveAttribute("href", "/referrals/campaigns");
+});
+
+test("refreshes the user's points once a claim made on this page is paid, and not for older ones", () => {
+  const { rerender } = renderPage({
+    preVerified: [
+      preVerifiedReward("Photo contest"),
+      preVerifiedReward("Old contest", { status: "REWARDED", state: "CLAIMED", chain: null, rewardedAt: "2026-11-03T00:00:00.000Z" }),
+    ],
+  });
+  expect(mockRefreshCampaigns).not.toHaveBeenCalled();
+
+  mockPreVerified([
+    preVerifiedReward("Photo contest", { status: "REWARDED", state: "CLAIMED", chain: null, completerReward: 500, rewardedAt: "2026-11-28T00:00:00.000Z" }),
+    preVerifiedReward("Old contest", { status: "REWARDED", state: "CLAIMED", chain: null, rewardedAt: "2026-11-03T00:00:00.000Z" }),
+  ]);
+  rerender();
+  expect(rewardsCard()).toHaveTextContent("Claimed · 500 points earned");
+  expect(mockRefreshCampaigns).toHaveBeenCalledTimes(1);
+
+  rerender();
+  expect(mockRefreshCampaigns).toHaveBeenCalledTimes(1);
+});
+
+test("offers another try when the rewards can't be loaded, and keeps the rest of the dashboard", async () => {
+  renderPage({ preVerifiedError: true });
+
+  expect(screen.getByText(/Your rewards to claim could not be loaded/)).toBeInTheDocument();
+  expect(statCard("Earned Points")).toHaveTextContent("1,500");
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(mockRefetchRewards).toHaveBeenCalled();
+});
+
+test("gives the chart the claimed rewards too", async () => {
+  renderPage({ preVerified: [preVerifiedReward("Photo contest")] });
+
+  expect(await screen.findByTestId("chart-campaigns")).toHaveTextContent("Photo contest");
 });

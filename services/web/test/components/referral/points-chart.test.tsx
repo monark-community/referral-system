@@ -19,7 +19,7 @@ function pointCampaign(): MyCampaigns["joined"][number] {
   return {
     campaign: {
       id: "campaign-1", key: "campaign-1", title: "Campaign", description: "", status: "ACTIVE", isSystem: false,
-      owner: { name: null, walletAddress: "0xowner" }, category: "COMMUNITY",
+      owner: { name: null, walletAddress: "0xowner" }, category: "COMMUNITY", verificationType: "MANUAL",
       reward: { type: "POINTS", completerPoints: 250, referralPoolPoints: 50 }, maxCompletions: 10, spotsLeft: 5,
       isPrivate: false, endsAt: "2026-12-01T00:00:00.000Z", publishedAt: null, createdAt: "2026-10-01T00:00:00.000Z",
     },
@@ -69,5 +69,30 @@ test("plots real referral, campaign, and native reward activity", () => {
   expect(chart).toHaveAttribute("data-values", expect.stringContaining("1500:1.5"));
   const values = chart.getAttribute("data-values")!.split("|").map((value) => value.split(":").map(Number));
   expect(values.every((value, index) => index === 0 || (value[0] >= values[index - 1][0] && value[1] >= values[index - 1][1]))).toBe(true);
+  jest.useRealTimers();
+});
+
+test("counts a claimed pre-verified reward on the day it was paid", () => {
+  jest.useFakeTimers().setSystemTime(new Date("2026-11-05T17:00:00.000Z"));
+  const { campaign, fulfillment } = pointCampaign();
+  render(
+    <PointsChart
+      earnedPoints={250}
+      pendingPoints={0}
+      referralRewards={[]}
+      joinedCampaigns={[{
+        campaign: { ...campaign, verificationType: "PRE_VERIFIED", isPrivate: true },
+        fulfillment: {
+          id: "winner-1", status: "REWARDED", completerReward: 250, rewardedAt: fulfillment.rewardedAt, reward: null,
+        },
+      }]}
+      nativeRewards={[]}
+      nativeBalanceWei="0"
+    />,
+  );
+
+  const points = screen.getByTestId("reward-chart").getAttribute("data-values")!.split("|").map((value) => Number(value.split(":")[0]));
+  expect(points[0]).toBe(0);
+  expect(points.at(-1)).toBe(250);
   jest.useRealTimers();
 });

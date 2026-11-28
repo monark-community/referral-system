@@ -13,6 +13,7 @@ import {
   Copy,
   Lock,
   Megaphone,
+  Trophy,
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,22 @@ export const categoryLabels = {
 /** The page a private campaign's link opens. It sits outside /referrals so it works without a login. */
 export const privateCampaignPath = (code: string) =>
   `/campaigns/private/${encodeURIComponent(code)}`;
+
+/** The creator lists the winners' wallets beforehand: nobody submits proof, and only those wallets claim. */
+export const isPreVerified = (campaign: Campaign) =>
+  campaign.verificationType === "PRE_VERIFIED";
+
+export const winnerCount = (count: number) =>
+  `${count} ${count === 1 ? "winner" : "winners"}`;
+
+/**
+ * Whether to label a Direct campaign as short of money. A pre-verified campaign runs out by design once every
+ * winner has claimed, and money added then can't be taken back, so only its Winners section says what is missing.
+ */
+export const needsFunding = (campaign: Campaign) =>
+  campaign.reward.type === "DIRECT" &&
+  campaign.reward.chainStatus === "PENDING_FUNDING" &&
+  !isPreVerified(campaign);
 
 export function hasFundedDirectRun(campaign: Campaign) {
   if (campaign.reward.type !== "DIRECT") return true;
@@ -116,6 +133,15 @@ export function PrivateTag() {
   );
 }
 
+export function PreVerifiedTag() {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-xs font-medium text-muted-foreground">
+      <Trophy aria-hidden className="h-3 w-3" />
+      Pre-verified
+    </span>
+  );
+}
+
 export function DirectRewardTag() {
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-orange-300">
@@ -137,7 +163,13 @@ function directRunsRemaining(campaign: Campaign) {
 }
 
 /** The creator's copy of a private campaign's link, the one way other people can open it. */
-export function PrivateCampaignLink({ code }: { code: string }) {
+export function PrivateCampaignLink({
+  code,
+  preVerified = false,
+}: {
+  code: string;
+  preVerified?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const link = `${origin}${privateCampaignPath(code)}`;
@@ -154,9 +186,9 @@ export function PrivateCampaignLink({ code }: { code: string }) {
     <div className="space-y-2">
       <p className="text-sm font-medium">Private link</p>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        This campaign isn’t on the campaign board. Anyone with this link can
-        view it, and they need to log in to take part. The link never changes,
-        so share it only with people you want to invite.
+        {preVerified
+          ? "This campaign isn’t on the campaign board. Send this link to your winners: anyone with it can view the campaign, but only the wallets on your list can claim. The link never changes."
+          : "This campaign isn’t on the campaign board. Anyone with this link can view it, and they need to log in to take part. The link never changes, so share it only with people you want to invite."}
       </p>
       <div className="flex items-center gap-2 rounded-lg border border-input bg-background p-1.5 pl-3">
         <input
@@ -197,11 +229,9 @@ export function CampaignHeading({
           </span>
           <CampaignBadge status={campaign.status} />
           {campaign.reward.type === "DIRECT" && <DirectRewardTag />}
-          {campaign.reward.type === "DIRECT" &&
-            campaign.reward.chainStatus === "PENDING_FUNDING" && (
-              <CampaignBadge status="PENDING_FUNDING" />
-            )}
+          {needsFunding(campaign) && <CampaignBadge status="PENDING_FUNDING" />}
           {campaign.isPrivate && <PrivateTag />}
+          {isPreVerified(campaign) && <PreVerifiedTag />}
         </div>
         <h1 className="break-words text-2xl font-semibold lg:text-3xl">
           {campaign.title}
@@ -225,6 +255,7 @@ export function CampaignOverview({
   campaign: Campaign;
   children?: ReactNode;
 }) {
+  const preVerified = isPreVerified(campaign);
   return (
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
       <section className={`${campaignPanel} min-w-0 space-y-5`}>
@@ -234,7 +265,9 @@ export function CampaignOverview({
           </p>
         )}
         <div>
-          <h2 className="mb-3 text-lg font-semibold">What you need to do</h2>
+          <h2 className="mb-3 text-lg font-semibold">
+            {preVerified ? "About this campaign" : "What you need to do"}
+          </h2>
           {campaign.instructions === undefined ? (
             // Your own list doesn't carry a private campaign's task; its link does
             <p className="text-sm leading-relaxed text-muted-foreground">
@@ -247,18 +280,32 @@ export function CampaignOverview({
           )}
         </div>
         <div className="border-t border-border pt-4 text-sm text-muted-foreground">
-          <p>Proof is checked by the campaign creator.</p>
-          <p className="mt-1">
-            {campaign.category === "SOCIAL_MEDIA"
-              ? "Submit a link to your post or profile."
-              : "Submit your community username or a short text."}
-          </p>
+          {preVerified ? (
+            <>
+              <p>The creator listed the winners’ wallets beforehand.</p>
+              <p className="mt-1">
+                There’s no proof to submit. Each listed wallet claims its own
+                reward.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>Proof is checked by the campaign creator.</p>
+              <p className="mt-1">
+                {campaign.category === "SOCIAL_MEDIA"
+                  ? "Submit a link to your post or profile."
+                  : "Submit your community username or a short text."}
+              </p>
+            </>
+          )}
         </div>
         {children}
       </section>
       <aside className={`${campaignPanel} space-y-5`}>
         <div>
-          <p className="text-xs text-muted-foreground">Completion reward</p>
+          <p className="text-xs text-muted-foreground">
+            {preVerified ? "Reward per winner" : "Completion reward"}
+          </p>
           <p className="mt-2 text-4xl font-semibold tracking-tight text-primary">
             {campaign.reward.type === "POINTS"
               ? campaign.reward.completerPoints.toLocaleString()
@@ -273,22 +320,25 @@ export function CampaignOverview({
         <div className="space-y-2 border-t border-border pt-4 text-sm text-muted-foreground">
           <p className="flex items-center gap-2">
             <Users className="h-4 w-4" />
-            {campaign.spotsLeft} of {campaign.maxCompletions} spots left
+            {preVerified
+              ? `${winnerCount(campaign.maxCompletions)} listed`
+              : `${campaign.spotsLeft} of ${campaign.maxCompletions} spots left`}
           </p>
           <p className="flex items-start gap-2">
             <CalendarDays className="mt-0.5 h-4 w-4 shrink-0" />
             <span>Ends {new Date(campaign.endsAt).toLocaleString()}</span>
           </p>
+          {preVerified && <p>Winners can still claim after it ends.</p>}
           <p className="pt-2">
             +{" "}
             {campaign.reward.type === "POINTS"
               ? `${campaign.reward.referralPoolPoints} referral pool points`
               : `${formatNativeAmount(campaign.reward.referralPoolWei)} native referral pool`}{" "}
-            per completion, shared 80/20.
+            per {preVerified ? "winner" : "completion"}, shared 80/20.
           </p>
           {campaign.reward.type === "DIRECT" && (
             <p className="pt-2">
-              {campaign.reward.chainStatus === "PENDING_FUNDING"
+              {needsFunding(campaign)
                 ? "This campaign needs funding before it can cover another completion."
                 : campaign.publishedAt && directRunsRemaining(campaign) !== null
                   ? `${directRunsRemaining(campaign)} funded runs remaining.`
@@ -385,9 +435,10 @@ export function CampaignCard({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {categoryLabels[campaign.category]}
           {campaign.isPrivate && <PrivateTag />}
+          {isPreVerified(campaign) && <PreVerifiedTag />}
         </span>
         <CampaignBadge status={fulfillment?.status || campaign.status} />
       </div>
@@ -397,7 +448,9 @@ export function CampaignCard({
         </h2>
         <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
           {campaign.description ||
-            `Complete the task and submit your proof to earn ${campaign.reward.type === "POINTS" ? "points" : "a Direct native-currency reward"}.`}
+            (isPreVerified(campaign)
+              ? "The winners are listed beforehand. Each one claims their own reward."
+              : `Complete the task and submit your proof to earn ${campaign.reward.type === "POINTS" ? "points" : "a Direct native-currency reward"}.`)}
         </p>
       </div>
       <div className="mt-auto flex items-baseline gap-1.5">
@@ -407,15 +460,14 @@ export function CampaignCard({
             : formatNativeAmount(campaign.reward.completerRewardWei)}
         </span>
         <span className="text-sm text-muted-foreground">
-          {campaign.reward.type === "POINTS"
-            ? "points per completion"
-            : "native currency per completion"}
+          {campaign.reward.type === "POINTS" ? "points" : "native currency"} per{" "}
+          {isPreVerified(campaign) ? "winner" : "completion"}
         </span>
       </div>
       {campaign.reward.type === "DIRECT" && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <DirectRewardTag />
-          {campaign.reward.chainStatus === "PENDING_FUNDING" ? (
+          {needsFunding(campaign) ? (
             <span className="text-orange-300">Awaiting more funding</span>
           ) : campaign.publishedAt && directRunsRemaining(campaign) !== null ? (
             <span>{directRunsRemaining(campaign)} funded runs remaining</span>
@@ -427,7 +479,9 @@ export function CampaignCard({
       <div className="space-y-2 text-xs text-muted-foreground">
         <p className="flex items-center gap-2">
           <Users className="h-3.5 w-3.5" />
-          {campaign.spotsLeft} of {campaign.maxCompletions} spots left
+          {isPreVerified(campaign)
+            ? `${winnerCount(campaign.maxCompletions)} listed`
+            : `${campaign.spotsLeft} of ${campaign.maxCompletions} spots left`}
         </p>
         <p className="flex items-center gap-2">
           <CalendarDays className="h-3.5 w-3.5" />
@@ -443,7 +497,7 @@ export function CampaignCard({
           <ArrowRight className="h-3.5 w-3.5" />
         </span>
       </div>
-      {campaign.submissions && (
+      {campaign.submissions && !isPreVerified(campaign) && (
         <p className="text-xs text-muted-foreground">
           {campaign.submissions.UNDER_REVIEW} awaiting review ·{" "}
           {campaign.submissions.REWARDED} rewarded

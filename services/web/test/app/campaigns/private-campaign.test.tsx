@@ -1,6 +1,7 @@
 // Purpose: Tests for the page a private campaign's link opens
 // Notes:
 // - Covers the logged-out view, taking part with the link's code, the creator opening their own link, and a bad link
+// - Also covers claiming from a pre-verified campaign's link
 // - The signed-in sidebar is stubbed; it has its own tests
 
 import { render, screen, waitFor } from "@testing-library/react";
@@ -9,12 +10,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import PrivateCampaignPage from "@/app/campaigns/private/[code]/page";
 import { useAuth } from "@/contexts/auth-context";
 import * as api from "@/lib/api/campaigns";
-import type { Campaign, CampaignSubmission } from "@/lib/api/campaigns";
+import type {
+  Campaign,
+  CampaignSubmission,
+  MyWinner,
+} from "@/lib/api/campaigns";
 import { ApiError } from "@/lib/api/client";
 import { rememberReturnTo, returnToPath } from "@/lib/return-to";
 import { buildUser } from "../../fixtures";
 
 const mockPush = jest.fn();
+const mockSend = jest.fn();
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useParams: () => ({ code: "secret-code" }),
@@ -24,10 +30,11 @@ jest.mock("@/lib/api/campaigns", () => ({
   getPrivateCampaign: jest.fn(),
   getMySubmission: jest.fn(),
   submitCampaignProof: jest.fn(),
+  getMyWinnerEntry: jest.fn(),
 }));
 jest.mock("@/hooks/use-campaign-transaction", () => ({
   useCampaignTransaction: () => ({
-    send: jest.fn(),
+    send: mockSend,
     phase: "idle",
     busy: false,
   }),
@@ -49,6 +56,7 @@ const campaign: Campaign = {
   isSystem: false,
   owner: { name: "Dave", walletAddress: "0xdave" },
   category: "COMMUNITY",
+  verificationType: "MANUAL",
   reward: { type: "POINTS", completerPoints: 30, referralPoolPoints: 10 },
   maxCompletions: 50,
   spotsLeft: 49,
@@ -111,6 +119,7 @@ beforeEach(() => {
     refreshUser: jest.fn(),
   } as unknown as ReturnType<typeof useAuth>);
   jest.mocked(api.getPrivateCampaign).mockResolvedValue({ campaign });
+  mockSend.mockResolvedValue(undefined);
 });
 
 test("anyone with the link can read the campaign, and logging in comes back to it", async () => {
@@ -282,4 +291,236 @@ test("a wrong or unpublished link says it doesn't open a campaign", async () => 
   expect(
     await screen.findByText(/This link doesn’t open a campaign/),
   ).toBeInTheDocument();
+});
+
+describe("a pre-verified campaign's link", () => {
+  const contest: Campaign = {
+    ...campaign,
+    title: "Photo contest",
+    verificationType: "PRE_VERIFIED",
+    maxCompletions: 2,
+    spotsLeft: 2,
+  };
+  const directReward = {
+    type: "DIRECT" as const,
+    completerRewardWei: "3000000000000000",
+    referralPoolWei: "1000000000000000",
+    rewardPerRunWei: "4000000000000000",
+    initialFundingRuns: 1,
+    initialFundingWei: "4000000000000000",
+    chainBalanceWei: "4000000000000000",
+    chainStatus: "ACTIVE" as const,
+  };
+  const claimCall = {
+    chainId: 31337,
+    contractAddress: "0xcontract" as const,
+    functionName: "completePreVerifiedCampaignFulfillment" as const,
+    args: ["0xwinner"] as [`0x${string}`],
+  };
+  const entry = (overrides: Partial<MyWinner> = {}): MyWinner => ({
+    id: "winner-1",
+    campaignId: contest.id,
+    walletAddress: "0x1111111111111111111111111111111111111111",
+    status: "RESERVED",
+    completerReward: null,
+    chainId: 31337,
+    createdAt: "2026-11-01T00:00:00Z",
+    reservedAt: "2026-11-02T00:00:00Z",
+    claimedAt: null,
+    rewardedAt: null,
+    reservation: null,
+    claim: null,
+    reward: null,
+    state: "CLAIMABLE",
+    chain: claimCall,
+    ...overrides,
+  });
+  const open = (overrides: Partial<Campaign> = {}) =>
+    jest
+      .mocked(api.getPrivateCampaign)
+      .mockResolvedValue({ campaign: { ...contest, ...overrides } });
+
+  test("asks a logged-out visitor to log in to claim, and comes back here", async () => {
+    open();
+    mount();
+    expect(
+      await screen.findByRole("heading", { name: "Claim your reward" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("2 winners listed")).toBeInTheDocument();
+    expect(screen.getByText(/no proof to submit/)).toBeInTheDocument();
+    expect(screen.queryByText(/spots left/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /take part/ }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Log in to claim" }),
+    );
+    expect(mockPush).toHaveBeenCalledWith("/referrals/welcome");
+    expect(returnToPath()).toBe("/campaigns/private/secret-code");
+    expect(api.getMyWinnerEntry).not.toHaveBeenCalled();
+  });
+
+  test("tells a logged-out visitor when the campaign is paused", async () => {
+    open({ status: "PAUSED" });
+    mount();
+    expect(
+      await screen.findByText(/Winners can claim once it resumes/),
+    ).toBeInTheDocument();
+  });
+
+  test("a winner claims with the call the API gives, and no proof form shows", async () => {
+    signedIn();
+    open();
+    jest.mocked(api.getMyWinnerEntry).mockResolvedValue({ winner: entry() });
+    mount();
+    expect(
+      await screen.findByText("Your reward is 30 points."),
+    ).toBeInTheDocument();
+    expect(api.getMyWinnerEntry).toHaveBeenCalledWith(contest.id);
+    expect(api.getMySubmission).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: "Save proof & continue" }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Claim reward in wallet" }),
+    );
+    await waitFor(() => expect(mockSend).toHaveBeenCalledWith(claimCall));
+    expect(await screen.findByText(/Claim confirmed/)).toBeInTheDocument();
+  });
+
+  test("a winner can still claim after the campaign ends", async () => {
+    signedIn();
+    open({ status: "ENDED", endsAt: "2026-01-01T00:00:00Z" });
+    jest.mocked(api.getMyWinnerEntry).mockResolvedValue({ winner: entry() });
+    mount();
+    expect(
+      await screen.findByRole("button", { name: "Claim reward in wallet" }),
+    ).toBeInTheDocument();
+  });
+
+  test.each([
+    [
+      "NOT_ON_CHAIN_YET" as const,
+      "You’re on the list. The creator still has to confirm it.",
+    ],
+    [
+      "WAITING_FOR_FUNDS" as const,
+      "Waiting for the creator to add funds",
+    ],
+    ["PAUSED" as const, "The creator paused this campaign"],
+  ])("shows why a winner can't claim yet: %s", async (state, text) => {
+    signedIn();
+    open();
+    jest
+      .mocked(api.getMyWinnerEntry)
+      .mockResolvedValue({ winner: entry({ state, chain: null }) });
+    mount();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Claim reward in wallet" }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a claimed points reward says what was earned", async () => {
+    signedIn();
+    open();
+    jest.mocked(api.getMyWinnerEntry).mockResolvedValue({
+      winner: entry({
+        status: "REWARDED",
+        state: "CLAIMED",
+        chain: null,
+        completerReward: 30,
+        rewardedAt: "2026-11-03T00:00:00Z",
+      }),
+    });
+    mount();
+    expect(
+      await screen.findByText("Claimed · 30 points earned"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "View Direct balance" }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a claim whose payout isn't recorded yet says so", async () => {
+    signedIn();
+    open();
+    jest.mocked(api.getMyWinnerEntry).mockResolvedValue({
+      winner: entry({ status: "CLAIMED", state: "CLAIMED", chain: null }),
+    });
+    mount();
+    expect(
+      await screen.findByText(/your reward will show shortly/),
+    ).toBeInTheDocument();
+  });
+
+  test("a claimed Direct reward leads to the balance it can be withdrawn from", async () => {
+    signedIn();
+    open({ reward: directReward });
+    jest.mocked(api.getMyWinnerEntry).mockResolvedValue({
+      winner: entry({
+        status: "REWARDED",
+        state: "CLAIMED",
+        chain: null,
+        completerReward: "3000000000000000",
+        rewardedAt: "2026-11-03T00:00:00Z",
+      }),
+    });
+    mount();
+    expect(
+      await screen.findByText(
+        "Claimed · 0.003 native currency added to your Direct balance",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "View Direct balance" }),
+    ).toHaveAttribute("href", "/referrals/campaigns");
+  });
+
+  test("a signed-in wallet that isn't listed is told which wallet that is", async () => {
+    signedIn();
+    open();
+    jest
+      .mocked(api.getMyWinnerEntry)
+      .mockRejectedValue(
+        new ApiError("You're not on this campaign's list", 404),
+      );
+    mount();
+    expect(
+      await screen.findByText(/The creator picks the winners for this campaign/),
+    ).toHaveTextContent("0x1111…1111");
+    expect(
+      screen.queryByRole("button", { name: "Claim reward in wallet" }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("an entry that can't be loaded can be tried again", async () => {
+    signedIn();
+    open();
+    jest
+      .mocked(api.getMyWinnerEntry)
+      .mockRejectedValueOnce(
+        new ApiError("Could not read campaign funding from the chain", 503),
+      )
+      .mockResolvedValue({ winner: entry() });
+    mount();
+    expect(
+      await screen.findByText(/Your reward could not be loaded/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("button", { name: "Claim reward in wallet" }),
+    ).toBeInTheDocument();
+  });
+
+  test("the creator opening the link is pointed to the winners, not to a claim", async () => {
+    const creator = buildUser();
+    signedIn(creator);
+    open({ owner: { name: "Alice", walletAddress: creator.walletAddress } });
+    mount();
+    expect(
+      await screen.findByRole("link", { name: "Manage it and confirm winners" }),
+    ).toHaveAttribute("href", "/referrals/campaigns/campaign-1");
+    expect(api.getMyWinnerEntry).not.toHaveBeenCalled();
+  });
 });

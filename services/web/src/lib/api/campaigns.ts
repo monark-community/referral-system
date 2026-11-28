@@ -5,6 +5,9 @@ export type CampaignStatus =
 export type SubmissionStatus =
   "SUBMITTED" | "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "REWARDED";
 export type CampaignCategory = "SOCIAL_MEDIA" | "COMMUNITY";
+// MANUAL: people submit proof and the creator approves it.
+// PRE_VERIFIED: the creator lists the winners' wallets beforehand, and only those wallets claim
+export type CampaignVerificationType = "MANUAL" | "PRE_VERIFIED";
 type Bytes32 = `0x${string}`;
 type Address = `0x${string}`;
 type ChainAmount = number | string;
@@ -44,6 +47,11 @@ export type CampaignCall = CampaignCallBase &
     | { functionName: "fundCampaign"; args: [Bytes32] }
     | { functionName: "withdrawDirectRewards"; args: [Address] }
     | {
+      functionName: "createPreVerifiedCampaignFulfillment";
+      args: [Bytes32, Bytes32, Address];
+    }
+    | { functionName: "completePreVerifiedCampaignFulfillment"; args: [Bytes32] }
+    | {
       functionName: "verifyCampaignFulfillment" | "rejectCampaignFulfillment";
       args: [Bytes32];
     }
@@ -75,7 +83,9 @@ export interface Campaign {
   isSystem: false;
   owner: { name: string | null; walletAddress: string };
   category: CampaignCategory;
+  verificationType: CampaignVerificationType;
   reward: CampaignReward;
+  // For a pre-verified campaign, the number of listed wallets; its spotsLeft means nothing
   maxCompletions: number;
   spotsLeft: number;
   isPrivate: boolean;
@@ -129,23 +139,36 @@ interface CampaignInputBase {
   description: string;
   instructions: string;
   category: CampaignCategory;
-  maxCompletions: number;
   endsAt: string;
   isPrivate: boolean;
 }
 
-export type CampaignInput =
-  | (CampaignInputBase & {
+export interface WinnerInput {
+  walletAddress: string;
+  label: string | null;
+}
+
+// The API counts a pre-verified campaign's completions from its list, so sending a number is an error
+type CampaignWinnersInput =
+  | { verificationType: "MANUAL"; maxCompletions: number }
+  | { verificationType: "PRE_VERIFIED"; winners: WinnerInput[] };
+
+type CampaignRewardInput =
+  | {
       rewardType: "POINTS";
       completerPoints: number;
       referralPoolPoints: number;
-    })
-  | (CampaignInputBase & {
+    }
+  | {
       rewardType: "DIRECT";
       completerRewardWei: string;
       referralPoolWei: string;
       initialFundingRuns: number;
-    });
+    };
+
+export type CampaignInput = CampaignInputBase &
+  CampaignWinnersInput &
+  CampaignRewardInput;
 
 export interface CampaignFunding {
   requestedRuns: number;
@@ -177,9 +200,103 @@ export interface DirectRewardAccount {
   history: DirectRewardEvent[];
 }
 
+export type WinnerStatus = "LISTED" | "RESERVED" | "CLAIMED" | "REWARDED";
+
+/** What comes next for a listed wallet, as the campaign's creator sees it. */
+export type ListedWinnerState =
+  | "NOT_PUBLISHED"
+  | "READY_TO_PUT_ON_CHAIN"
+  | "WAITING_FOR_FUNDS"
+  | "WAITING_FOR_CLAIM"
+  | "CLAIMED"
+  | "CLOSED";
+
+/** What comes next for a winner, as they see their own entry. */
+export type ClaimState =
+  | "NOT_ON_CHAIN_YET"
+  | "CLAIMABLE"
+  | "WAITING_FOR_FUNDS"
+  | "PAUSED"
+  | "CLAIMED";
+
+interface CampaignWinner {
+  id: string;
+  campaignId: string;
+  walletAddress: Address;
+  status: WinnerStatus;
+  completerReward: number | string | null;
+  chainId: number;
+  createdAt: string;
+  reservedAt: string | null;
+  claimedAt: string | null;
+  rewardedAt: string | null;
+  reservation: ChainEvent | null;
+  claim: ChainEvent | null;
+  reward: ChainEvent | null;
+  chain: CampaignCall | null;
+}
+
+export interface ListedWinner extends CampaignWinner {
+  // The creator's own note; the winner never gets it
+  label: string | null;
+  state: ListedWinnerState;
+}
+
+export interface MyWinner extends CampaignWinner {
+  state: ClaimState;
+}
+
+/** A published Direct campaign's money against its unpaid winners. */
+export interface WinnersFunding {
+  balanceWei: string;
+  runsRemaining: number;
+  chainStatus: "ACTIVE" | "PENDING_FUNDING";
+  rewardPerRunWei: string;
+  unpaidWinners: number;
+  runsShort: number;
+  topUpWei: string;
+}
+
+export interface CampaignWinners {
+  winners: ListedWinner[];
+  // null for a points campaign or a draft
+  funding: WinnersFunding | null;
+}
+
+export interface PreVerifiedReward {
+  campaign: Campaign;
+  winner: MyWinner;
+}
+
 export interface MyCampaigns {
   created: Campaign[];
   joined: { campaign: Campaign; fulfillment: CampaignSubmission }[];
+}
+
+/** A campaign's reward as the dashboard chart and history show it, from a submission or a pre-verified claim. */
+export interface CampaignRewardEntry {
+  campaign: Campaign;
+  fulfillment: Pick<
+    CampaignSubmission,
+    "id" | "rewardedAt" | "reward"
+  > & {
+    status: SubmissionStatus | WinnerStatus;
+    completerReward: number | string | null;
+  };
+}
+
+/** Submitted campaigns and pre-verified claims together, for the dashboard chart and the history. */
+export function campaignRewards(
+  mine?: Pick<MyCampaigns, "joined">,
+  preVerified?: { rewards: PreVerifiedReward[] },
+): CampaignRewardEntry[] {
+  return [
+    ...(mine?.joined ?? []),
+    ...(preVerified?.rewards ?? []).map(({ campaign, winner }) => ({
+      campaign,
+      fulfillment: winner,
+    })),
+  ];
 }
 
 const path = (id: string) => `/campaigns/${encodeURIComponent(id)}`;
@@ -250,4 +367,22 @@ export const prepareDirectRewardWithdrawal = (destination?: Address) =>
   }>(
     "/campaigns/rewards/direct/withdraw",
     post(destination ? { destination } : {}),
+  );
+
+// The creator's list of a pre-verified campaign's winners
+export const getCampaignWinners = (id: string) =>
+  apiClient<CampaignWinners>(`${path(id)}/winners`);
+export const addCampaignWinners = (id: string, winners: WinnerInput[]) =>
+  apiClient<CampaignWinners>(`${path(id)}/winners`, post({ winners }));
+export const removeCampaignWinner = (id: string, winnerId: string) =>
+  apiClient<CampaignWinners>(
+    `${path(id)}/winners/${encodeURIComponent(winnerId)}`,
+    { method: "DELETE" },
+  );
+// The signed-in wallet's own entry on one campaign's list; 404 when it isn't listed
+export const getMyWinnerEntry = (id: string) =>
+  apiClient<{ winner: MyWinner }>(`${path(id)}/winners/me`);
+export const getMyPreVerifiedRewards = () =>
+  apiClient<{ rewards: PreVerifiedReward[] }>(
+    "/campaigns/rewards/pre-verified/me",
   );
