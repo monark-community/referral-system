@@ -3,7 +3,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useAuth } from "@/contexts/auth-context";
-import { getCampaigns, getMyCampaigns, getMyDirectRewards } from "./campaigns";
+import {
+  getCampaigns,
+  getCampaignWinners,
+  getMyCampaigns,
+  getMyDirectRewards,
+  getMyPreVerifiedRewards,
+} from "./campaigns";
 
 export function useCampaignBoard() {
   const { isAuthenticated, user } = useAuth();
@@ -32,6 +38,35 @@ export function useMyDirectRewards() {
     queryKey: ["campaigns", user?.id, "direct-rewards"],
     queryFn: getMyDirectRewards,
     enabled: isAuthenticated,
+    refetchInterval: 5000,
+  });
+}
+
+/** Every pre-verified campaign that lists the signed-in user's wallet, with its claim. */
+export function useMyPreVerifiedRewards() {
+  const { isAuthenticated, user } = useAuth();
+  return useQuery({
+    queryKey: ["campaigns", user?.id, "pre-verified-rewards"],
+    queryFn: getMyPreVerifiedRewards,
+    enabled: isAuthenticated,
+    refetchInterval: 5000,
+  });
+}
+
+export const campaignWinnersKey = (userId?: string, campaignId?: string) => [
+  "campaigns",
+  userId,
+  campaignId,
+  "winners",
+];
+
+/** The creator's list of a pre-verified campaign's winners, and the money it still needs. */
+export function useCampaignWinners(campaignId: string, enabled = true) {
+  const { user } = useAuth();
+  return useQuery({
+    queryKey: campaignWinnersKey(user?.id, campaignId),
+    queryFn: () => getCampaignWinners(campaignId),
+    enabled,
     refetchInterval: 5000,
   });
 }

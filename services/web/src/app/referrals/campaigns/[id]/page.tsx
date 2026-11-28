@@ -17,15 +17,37 @@ import {
   CampaignStatusControls,
   CampaignTransactionButton,
   ParticipantSubmission,
+  type FundingRequest,
 } from "@/components/campaigns/campaign-actions";
+import { CampaignWinners } from "@/components/campaigns/campaign-winners";
+import { WinnerClaim } from "@/components/campaigns/winner-claim";
 import {
   campaignPanel,
   CampaignHeading,
   CampaignLoading,
   CampaignNotice,
   CampaignOverview,
+  isPreVerified,
   PrivateCampaignLink,
 } from "@/components/campaigns/campaign-ui";
+import type { Campaign } from "@/lib/api/campaigns";
+
+function ownerNotice(campaign: Campaign) {
+  if (isPreVerified(campaign)) {
+    if (campaign.status === "DRAFT")
+      return "This draft is visible only to you. After you publish it with your wallet, confirm each winner below and send them its private link.";
+    if (campaign.status === "CANCELLED")
+      return "You created this campaign and cancelled it before publishing.";
+    return campaign.status === "ENDED"
+      ? "You created this campaign, and it has ended. Winners on the list can still be confirmed and claim."
+      : "You created this campaign. Confirm each winner below, then send them its private link so they can claim.";
+  }
+  if (campaign.status !== "DRAFT")
+    return "You created this campaign. Review participant submissions below. Creators cannot complete their own campaigns.";
+  return campaign.isPrivate
+    ? "This draft is visible only to you. It’s private, so it won’t be on the campaign board: after you publish it with your wallet, you’ll get a link to share."
+    : "This draft is visible only to you. Publish it with your wallet when you’re ready.";
+}
 
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -33,6 +55,9 @@ export default function CampaignDetailPage() {
   const mine = useMyCampaigns();
   const [editing, setEditing] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [fundingRequest, setFundingRequest] = useState<FundingRequest | null>(
+    null,
+  );
   // Drafts are deliberately served only by /mine. Resolve owned campaigns there first.
   const owned = mine.data?.created.find(
     (item) => item.id === id || item.key === id,
@@ -85,6 +110,12 @@ export default function CampaignDetailPage() {
       </CampaignNotice>
     );
   const isOwner = !!owned;
+  const preVerified = isPreVerified(campaign);
+  // A pre-verified campaign's winners can still claim after it ends, so they still need the link
+  const linkOpen =
+    campaign.status === "ACTIVE" ||
+    campaign.status === "PAUSED" ||
+    (preVerified && campaign.status === "ENDED");
   return (
     <div className="space-y-6">
       <Link
@@ -115,26 +146,18 @@ export default function CampaignDetailPage() {
       ) : (
         <>
           <CampaignOverview campaign={campaign}>
-            {isOwner && (
-              <CampaignNotice>
-                {campaign.status !== "DRAFT"
-                  ? "You created this campaign. Review participant submissions below. Creators cannot complete their own campaigns."
-                  : campaign.isPrivate
-                    ? "This draft is visible only to you. It’s private, so it won’t be on the campaign board: after you publish it with your wallet, you’ll get a link to share."
-                    : "This draft is visible only to you. Publish it with your wallet when you’re ready."}
-              </CampaignNotice>
-            )}
+            {isOwner && <CampaignNotice>{ownerNotice(campaign)}</CampaignNotice>}
           </CampaignOverview>
           {isOwner ? (
             <>
               <section className={`${campaignPanel} space-y-4`}>
                 <h2 className="text-lg font-semibold">Manage campaign</h2>
-                {campaign.isPrivate &&
-                  campaign.privateCode &&
-                  (campaign.status === "ACTIVE" ||
-                    campaign.status === "PAUSED") && (
-                    <PrivateCampaignLink code={campaign.privateCode} />
-                  )}
+                {campaign.isPrivate && campaign.privateCode && linkOpen && (
+                  <PrivateCampaignLink
+                    code={campaign.privateCode}
+                    preVerified={preVerified}
+                  />
+                )}
                 {campaign.status === "DRAFT" && campaign.chain && (
                   <CampaignTransactionButton
                     call={campaign.chain}
@@ -142,16 +165,28 @@ export default function CampaignDetailPage() {
                     onBusyChange={setPublishing}
                   />
                 )}
-                <CampaignFundingControls campaign={campaign} />
+                <CampaignFundingControls
+                  campaign={campaign}
+                  request={fundingRequest}
+                />
                 <CampaignStatusControls
                   campaign={campaign}
                   disabled={publishing}
                 />
               </section>
-              {campaign.status !== "DRAFT" && (
-                <CampaignReviewQueue campaign={campaign} />
+              {preVerified ? (
+                <CampaignWinners
+                  campaign={campaign}
+                  onAddFunds={(runs) => setFundingRequest({ runs })}
+                />
+              ) : (
+                campaign.status !== "DRAFT" && (
+                  <CampaignReviewQueue campaign={campaign} />
+                )
               )}
             </>
+          ) : preVerified ? (
+            <WinnerClaim campaign={campaign} />
           ) : (
             <ParticipantSubmission campaign={campaign} />
           )}

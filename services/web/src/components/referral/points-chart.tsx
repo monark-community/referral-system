@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { DirectRewardEvent, MyCampaigns } from "@/lib/api/campaigns";
+import type { CampaignRewardEntry, DirectRewardEvent } from "@/lib/api/campaigns";
 import type { ReferralReward } from "@/lib/api/user";
 import { formatNativeAmount, formatNativeAmountExact } from "@/lib/native-amount";
 
@@ -19,7 +19,7 @@ interface PointsChartProps {
   earnedPoints: number;
   pendingPoints: number;
   referralRewards: ReferralReward[];
-  joinedCampaigns: MyCampaigns["joined"];
+  joinedCampaigns: CampaignRewardEntry[];
   nativeRewards: DirectRewardEvent[];
   nativeBalanceWei: string;
 }
@@ -39,7 +39,7 @@ function dayKey(date: Date) {
 function generateRewardData(
   earnedPoints: number,
   referralRewards: ReferralReward[],
-  joinedCampaigns: MyCampaigns["joined"],
+  joinedCampaigns: CampaignRewardEntry[],
   nativeRewards: DirectRewardEvent[],
 ) {
   const now = new Date();

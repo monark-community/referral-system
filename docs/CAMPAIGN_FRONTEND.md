@@ -4,8 +4,8 @@ The campaign pages use the Points and Direct endpoints documented under **User C
 [API.md](API.md#user-campaigns).
 
 These screens create public and private manual campaigns, and serve a private campaign's
-shared link. Pre-verified campaigns have an API but no screens yet; see
-[Pre-verified campaigns](#pre-verified-campaigns-api-ready-screens-to-build).
+shared link. They also cover [pre-verified campaigns](#pre-verified-campaigns), where the creator
+lists the winners' wallets beforehand.
 
 ## Pages
 
@@ -24,8 +24,8 @@ referral campaign links to the existing referral dashboard.
 
 ## Wallet flow
 
-Publishing, funding, submitting, approving, rejecting, and withdrawing use the `chain` call returned by the
-API and the existing contract ABI/address from the blockchain connector. The connected
+Publishing, funding, submitting, approving, rejecting, confirming a winner, claiming, and withdrawing use
+the `chain` call returned by the API and the existing contract ABI/address from the blockchain connector. The connected
 wallet must match the signed-in account. Transactions use the existing local Hardhat
 deployment (chain 31337), matching the rest of the application.
 
@@ -96,11 +96,10 @@ submitted to it, so the link page reads that as "no submission yet". A participa
 list (`/mine`) carries their private campaigns without the code, so the detail page shows
 those from the list, and points to the link for the full task.
 
-## Pre-verified campaigns (API ready, screens to build)
+## Pre-verified campaigns
 
-The API for [pre-verified campaigns](API.md#pre-verified-campaigns) is done; these screens are
-not built yet. Public campaigns and manual private campaigns work as before, so nothing above
-changes.
+These screens use the [pre-verified campaigns API](API.md#pre-verified-campaigns). Public campaigns
+and manual private campaigns work as before.
 
 ### What it is
 
@@ -124,8 +123,8 @@ below were agreed with Sam on Nov 9:
 3. **Creator, Winners section:** Confirm winner in wallet, once per wallet. If the "N winners
    are waiting for funds" banner shows, Add funds first.
 4. **Creator, off the site:** copies the private link and sends it to the winners.
-5. **Winner, link page:** Log in to claim with the listed wallet (a new wallet gets an account
-   automatically), then Claim reward in wallet. Once signed in, the same reward also shows on
+5. **Winner, link page:** Log in to claim with the listed wallet (a wallet with no account joins
+   the program first), then Claim reward in wallet. Once signed in, the same reward also shows on
    the dashboard's "Rewards to claim" card.
 6. **Winner, afterwards:** points are paid on the claim. A Direct reward lands in the Direct
    reward balance on `/referrals/campaigns`, and Withdraw full balance sends it to their wallet.
@@ -146,51 +145,38 @@ the creator tops up. Ending the campaign doesn't stop anyone from claiming.
 Once a wallet is confirmed on chain it can't be taken off; the contract has no call for that
 yet. Before then, the creator can remove it freely.
 
-### To build
+### Screens
 
-1. **Draft form** (`/referrals/campaigns/new` and draft editing). When Private is chosen, ask
-   "How are winners picked?": "People submit proof and I approve them" (`MANUAL`, the default)
-   or "I pick the winners myself" (`PRE_VERIFIED`). For `PRE_VERIFIED`, show a table of wallet
-   address plus optional name, and send `verificationType: "PRE_VERIFIED"` and
-   `winners: [{ walletAddress, label }]`. Leave `maxCompletions` out: the API sets it to the
-   number of wallets, and sending it is a 400. Field errors come back as, for example,
-   `winners[1].walletAddress`. Switching back to manual sends `verificationType: "MANUAL"`.
-   - Hide the "available completions" field and show the number of wallets instead.
-   - When the creator switches to Public, also send `verificationType: "MANUAL"`; otherwise the
-     API answers 400 on `isPrivate`.
-   - Check the list before sending (the API checks it too): 1 to 100 valid addresses, no
-     repeats, and not the creator's own wallet.
-   - For a Direct campaign, start the funded completions at the number of wallets. Funding more
-     than that leaves ETH in the campaign with no way to get it back yet.
-2. **Wallet calls** (`src/hooks/use-campaign-transaction.ts` and the `CampaignCall` type in
-   `src/lib/api/campaigns.ts`). Add two cases, neither payable:
-   `createPreVerifiedCampaignFulfillment` with args `[campaignId, winnerId, walletAddress]`, and
-   `completePreVerifiedCampaignFulfillment` with args `[winnerId]`. Publishing needs no change:
-   it is still `createCampaignWithVisibility`, with `2` as the verification type.
-3. **Creator's campaign page** (`/referrals/campaigns/:id`). For a pre-verified campaign, show a
-   Winners section from `GET /api/campaigns/:id/winners` instead of the review queue: each
-   wallet, its name and its `state`. A wallet in `READY_TO_PUT_ON_CHAIN` gets a button that sends
-   its `chain` call, one MetaMask confirmation per wallet. Add wallets with
-   `POST /api/campaigns/:id/winners`, and remove a `LISTED` one with
-   `DELETE /api/campaigns/:id/winners/:winnerId`. When `funding.runsShort` is above 0, show
-   "N winners are waiting for funds" and open the existing funding panel with
-   `runs = runsShort`.
-   - Ask for confirmation before sending a wallet's chain call, showing the address, because it
-     can't be undone.
-   - Ending the campaign doesn't close it: winners can still claim after it ends, and the creator
-     can still top up. Today the funding panel hides on `ENDED` (`CampaignFundingControls` in
-     `src/components/campaigns/campaign-actions.tsx`), and so does the private link
-     (`src/app/referrals/campaigns/[id]/page.tsx`). Keep both on an ended pre-verified campaign.
-   - The owner's notice on that page says "Review participant submissions below"; change it for
-     a pre-verified campaign.
-4. **Private link page** (`/campaigns/private/:code`). When `verificationType` is `PRE_VERIFIED`,
-   hide the proof form. For a signed-in user, call `GET /api/campaigns/:id/winners/me`. A 404
-   means they aren't listed ("The creator picks the winners for this campaign"); otherwise show
-   their `state`, with a Claim button that sends `chain` when it is `CLAIMABLE`. Winners hear
-   about the campaign from the creator, who sends them this link as for any private campaign.
-5. **Dashboard** (`/referrals`). Add a "Rewards to claim" card from
-   `GET /api/campaigns/rewards/pre-verified/me`, with the same Claim button. A claimed Direct
-   reward then shows in the existing Direct reward account, ready to withdraw.
+1. **Draft form** (`src/components/campaigns/campaign-form.tsx`, `winner-list-fields.tsx`). Private
+   asks "How are winners picked?": "People submit proof and I approve them" (`MANUAL`, the default)
+   or "I pick the winners myself" (`PRE_VERIFIED`), which shows the wallet table.
+   - `PRE_VERIFIED` sends `winners` and leaves `maxCompletions` out, since the API sets it to the
+     number of wallets and sending it is a 400. The form shows that number instead of "Available
+     completions". Public always sends `MANUAL`, because the contract refuses a public
+     pre-verified campaign.
+   - `src/lib/winner-wallets.ts` checks the list first: 1 to 100 valid addresses, no repeats, and
+     not the creator's own wallet. Rows left empty are skipped. An API error such as
+     `winners[1].walletAddress` shows next to its row.
+   - A Direct campaign's funded completions follow the number of wallets until the creator types
+     another number. A higher number shows a warning, since the extra has no way out yet.
+   - Editing a draft loads its list once, from a fresh answer. Until it has loaded, the form can't
+     be saved, so a failed load never overwrites the list.
+2. **Wallet calls** (`src/hooks/use-campaign-transaction.ts`):
+   `createPreVerifiedCampaignFulfillment` and `completePreVerifiedCampaignFulfillment`, neither
+   payable. Publishing is the same `createCampaignWithVisibility` call, with `2` as the
+   verification type.
+3. **Creator's campaign page** (`src/components/campaigns/campaign-winners.tsx`). The Winners
+   section replaces the review queue, and is read-only on a draft so the list can be checked before
+   publishing. An ended pre-verified campaign keeps its private link and funding panel. The generic
+   "Needs funding" and "Awaiting more funding" labels are left off a pre-verified campaign, which runs
+   out of money once every winner claims. The banner says what is missing, and the funding panel
+   warns about adding more than that, since it can't be taken back yet.
+4. **Private link page** (`WinnerClaim` in `src/components/campaigns/winner-claim.tsx`). Replaces the
+   proof form. The API's 404 means the wallet isn't listed, which can change while the page is open.
+5. **Dashboard** (`RewardsToClaim` in the same file). One card for every reward the signed-in wallet
+   won, unclaimed first.
+6. **Reward chart and History.** A claimed points reward counts on the chart on the day it was paid,
+   and every claim shows in History by its campaign's title.
 
 ### Buttons, page by page
 
@@ -203,36 +189,36 @@ New labels follow the existing "… in wallet" style for anything that opens Met
 | "How are winners picked?" (two options, like Visibility) | Right under Visibility | Private is selected | Picks `MANUAL` or `PRE_VERIFIED` |
 | Wallet table (address, optional name) | Under that choice | "I pick the winners myself" is selected | Holds the list; replaces "Available completions" |
 | Add wallet | Under the wallet table | Same | Adds an empty row (on the page only, nothing saved yet) |
-| Remove | On each row | Same | Takes the row out (on the page only) |
+| Remove | On each row | Same | Takes the row out (on the page only); the last one leaves an empty row |
 | Save draft / Save changes (existing) | Bottom of the form | Always | Sends the draft with `verificationType` and `winners` |
 
-**Creator's campaign page** (`/referrals/campaigns/:id`), "Manage campaign" section, all existing:
+**Creator's campaign page** (`/referrals/campaigns/:id`), "Manage campaign" section:
 
-| Button | Change for a pre-verified campaign |
+| Button | For a pre-verified campaign |
 |---|---|
-| Publish campaign in wallet | None |
-| Private link and copy button | Also show it when the campaign is `ENDED` |
-| Direct campaign funding: Preview funding, then Confirm funding in wallet | Also show it when the campaign is `ENDED` |
-| Pause / End / Cancel | None |
+| Publish campaign in wallet | Same |
+| Private link and copy button | Also shown when the campaign is `ENDED` |
+| Direct campaign funding: Preview funding, then Confirm funding in wallet | Also shown when the campaign is `ENDED` |
+| Pause / End / Cancel | Same; the End message says listed winners can still claim |
 
-**Creator's campaign page**, new "Winners" section, in place of "Submission review queue":
+**Creator's campaign page**, "Winners" section, in place of "Submission review queue":
 
 | Button | Where | Shown when | What it does |
 |---|---|---|---|
 | Add funds | In a banner at the top: "N winners are waiting for funds" | `funding.runsShort` is above 0 | Fills the funding panel's "Runs to add" with `runsShort` and scrolls to it |
-| Confirm winner in wallet | On each wallet's row | The row's `state` is `READY_TO_PUT_ON_CHAIN` | Asks "Confirm 0x…? This can't be undone", then sends the row's `chain` call |
+| Confirm winner in wallet | On each wallet's row | The row's `state` is `READY_TO_PUT_ON_CHAIN` | Asks "Confirm 0x…? This can't be undone." with "Yes, confirm in wallet", which sends the row's `chain` call, and "Not yet" |
 | Remove | On each wallet's row | The row's `status` is `LISTED`, the campaign is published and not cancelled, and it isn't the last wallet | `DELETE /api/campaigns/:id/winners/:winnerId` (in a draft, edit the list in the draft form instead) |
 | Add wallet | Under the list | The campaign is `ACTIVE` and before its end date | Address and optional name, then `POST /api/campaigns/:id/winners` |
 
-**Private link page** (`/campaigns/private/:code`). The proof form and "Take part" box go away:
+**Private link page** (`/campaigns/private/:code`), with no proof form or "Take part" box:
 
 | Button | Shown when | What it does |
 |---|---|---|
-| Log in to claim (the existing log-in button, new text) | Logged out | Same as today: log in, then come back to the link |
+| Log in to claim | Logged out | Log in or join, then come back to the link |
 | Claim reward in wallet | Signed in and `state` is `CLAIMABLE` | Sends the `chain` call from `GET /api/campaigns/:id/winners/me` |
 | None, text only | Signed in and not listed (404), or any other `state` | Shows the wording below |
 
-**Dashboard** (`/referrals`), new "Rewards to claim" card. Hide the card when the list is empty:
+**Dashboard** (`/referrals`), "Rewards to claim" card, hidden when the list is empty:
 
 | Button | Where | Shown when | What it does |
 |---|---|---|---|
@@ -241,12 +227,12 @@ New labels follow the existing "… in wallet" style for anything that opens Met
 
 ### Wording
 
-Suggested wording for a listed wallet's `state`, on the creator's page:
+A listed wallet's `state`, on the creator's page:
 
 | `state` | Text |
 |---------|------|
 | `NOT_PUBLISHED` | Publish the campaign first |
-| `READY_TO_PUT_ON_CHAIN` | Confirm winner in wallet button |
+| `READY_TO_PUT_ON_CHAIN` | Ready to confirm, with the Confirm winner in wallet button |
 | `WAITING_FOR_FUNDS` | Add funds: no funded run left |
 | `WAITING_FOR_CLAIM` | Waiting for the winner to claim |
 | `CLAIMED` | Claimed |
@@ -260,22 +246,23 @@ And for the winner:
 | `CLAIMABLE` | Claim reward in wallet button |
 | `WAITING_FOR_FUNDS` | Waiting for the creator to add funds |
 | `PAUSED` | The creator paused this campaign |
-| `CLAIMED` | Claimed |
+| `CLAIMED` | Claimed, with the amount |
 
 ### Notes
 
 - A winner must sign in with the exact wallet on the list. If they already have an account on
   another wallet, the reward won't show there.
 - The wallet's name (`label`) is the creator's own note. The API never sends it to the winner.
-- `spotsLeft` means nothing for a pre-verified campaign (it is just the number of wallets), so
-  don't show it there.
-- Statuses change when the listener sees each transaction, so keep the five-second polling used
-  elsewhere after a receipt.
-- The `@api` end-to-end test `e2e/tests/pre-verified-campaign-api.spec.ts` runs the whole flow on
-  the real contract, and shows each call in order.
+- `spotsLeft` means nothing for a pre-verified campaign (it is just the number of wallets), so it
+  shows "N winners listed" instead.
+- Statuses change when the listener sees each transaction, so these screens poll every five seconds
+  like the others.
+- A draft switched to proof or Public drops its saved list.
+- `e2e/tests/pre-verified-campaigns.spec.ts` (`@pre-verified`) runs the flow through the website, and
+  `e2e/tests/pre-verified-campaign-api.spec.ts` (`@api`) runs it without one, showing each call in order.
 - To try it by hand: create the campaign with one Hardhat wallet in MetaMask and list a second
   wallet that has never signed in. Publish, confirm the winner, then switch MetaMask to the second
-  wallet, sign in from the link and claim.
+  wallet, choose Join the Program from the link, and claim.
 
 Not built yet: listing a winner by their account instead of their wallet (Sam wasn't sure it's
 needed), and removing a wallet once it's on chain (needs a contract change).
@@ -297,4 +284,5 @@ community and social media proof, wallet rejection and retry, approval/reward, r
 feedback, pause/resume, creator participation restrictions, private campaigns (the link,
 the logged-out view, and logging in from the link), Direct creation and payout, depletion and
 top-up recovery, authenticated-wallet withdrawal, and desktop/mobile overflow. Browser
-screenshots are saved in the normal Playwright output directory.
+screenshots are saved in the normal Playwright output directory. `@pre-verified` runs only the two
+pre-verified journeys.

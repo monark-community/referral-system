@@ -1,25 +1,43 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import {
   createCampaign,
+  getCampaignWinners,
   updateCampaign,
   type Campaign,
   type CampaignCategory,
   type CampaignInput,
+  type CampaignVerificationType,
   type MyCampaigns,
 } from "@/lib/api/campaigns";
+import { campaignWinnersKey } from "@/lib/api/campaign-hooks";
 import { useAuth } from "@/contexts/auth-context";
 import { campaignError } from "@/hooks/use-campaign-transaction";
 import {
   formatNativeAmountExact,
   parseNativeAmountToWei,
 } from "@/lib/native-amount";
+import {
+  checkWinners,
+  countWallets,
+  winnerRowError,
+  type CheckedWinners,
+  type WinnerRow,
+  type WinnerRowErrors,
+} from "@/lib/winner-wallets";
 import { cn } from "@/lib/utils";
-import { campaignField, campaignPanel, CampaignNotice } from "./campaign-ui";
+import {
+  campaignField,
+  campaignPanel,
+  CampaignNotice,
+  isPreVerified,
+  winnerCount,
+} from "./campaign-ui";
+import { emptyWinnerRow, WinnerListFields } from "./winner-list-fields";
 
 const visibilityOptions = [
   {
@@ -33,6 +51,24 @@ const visibilityOptions = [
     isPrivate: true,
     label: "Private",
     help: "Not on the board. Only people you send its link to can open it.",
+  },
+];
+
+// Only a private campaign can have its winners listed beforehand; the contract refuses a public one
+const winnerOptions: {
+  type: CampaignVerificationType;
+  label: string;
+  help: string;
+}[] = [
+  {
+    type: "MANUAL",
+    label: "People submit proof and I approve them",
+    help: "Anyone with the link can take part, and you review each submission.",
+  },
+  {
+    type: "PRE_VERIFIED",
+    label: "I pick the winners myself",
+    help: "You list the winners’ wallets now, and only those wallets can claim.",
   },
 ];
 
@@ -101,29 +137,79 @@ export function CampaignForm({
       ? formatNativeAmountExact(campaign.reward.referralPoolWei)
       : "0",
   );
+  // A saved pre-verified draft's completions are its listed wallets, so they don't carry over to a manual campaign
+  const savedList = !!campaign && isPreVerified(campaign);
+  const savedRuns =
+    campaign?.reward.type === "DIRECT"
+      ? campaign.reward.initialFundingRuns
+      : null;
   const [initialFundingRuns, setInitialFundingRuns] = useState(
-    String(
-      campaign?.reward.type === "DIRECT"
-        ? campaign.reward.initialFundingRuns
-        : 1,
-    ),
+    String((!savedList && savedRuns) || 1),
   );
-  const [spots, setSpots] = useState(String(campaign?.maxCompletions ?? 50));
+  const [spots, setSpots] = useState(
+    String((!savedList && campaign?.maxCompletions) || 50),
+  );
   const [end, setEnd] = useState(campaign ? localDate(campaign.endsAt) : "");
   const [isPrivate, setIsPrivate] = useState(campaign?.isPrivate ?? false);
+  const [verificationType, setVerificationType] =
+    useState<CampaignVerificationType>(campaign?.verificationType ?? "MANUAL");
+  // null until a saved draft's list has loaded
+  const [winners, setWinners] = useState<WinnerRow[] | null>(
+    savedList ? null : [emptyWinnerRow(1)],
+  );
+  const [winnerErrors, setWinnerErrors] = useState<WinnerRowErrors>({});
+  // null follows the number of listed wallets
+  const [listFundingRuns, setListFundingRuns] = useState<string | null>(
+    savedList && savedRuns !== null && savedRuns !== campaign.maxCompletions
+      ? String(savedRuns)
+      : null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const preVerified = isPrivate && verificationType === "PRE_VERIFIED";
+  const savedWinners = useQuery({
+    queryKey: campaignWinnersKey(user?.id, campaign?.id),
+    queryFn: () => getCampaignWinners(campaign!.id),
+    enabled: savedList,
+    refetchOnMount: "always",
+  });
+  // Fill the table once, from a fresh answer: a list cached before the last edit could be out of date, and
+  // later refetches must not undo what the creator is typing
+  useEffect(() => {
+    const saved = savedWinners.data;
+    if (winners || !saved || !savedWinners.isFetchedAfterMount) return;
+    setWinners(
+      saved.winners.map((winner, index) => ({
+        key: index + 1,
+        walletAddress: winner.walletAddress,
+        label: winner.label ?? "",
+      })),
+    );
+  }, [winners, savedWinners.data, savedWinners.isFetchedAfterMount]);
+  const wallets = winners
+    ? countWallets(winners)
+    : (campaign?.maxCompletions ?? 0);
+  const fundingRuns = preVerified
+    ? (listFundingRuns ?? String(Math.max(1, wallets)))
+    : initialFundingRuns;
+  const overfunded =
+    preVerified && wallets > 0 && Number(fundingRuns) > wallets;
   const fundingPreview = initialFundingPreview(
     directReward,
     directPool,
-    initialFundingRuns,
+    fundingRuns,
   );
 
   async function save(event: FormEvent) {
     event.preventDefault();
     setError("");
+    setWinnerErrors({});
     const maxCompletions = Number(spots);
-    if (!Number.isSafeInteger(maxCompletions) || maxCompletions < 1) {
+    if (
+      !preVerified &&
+      (!Number.isSafeInteger(maxCompletions) || maxCompletions < 1)
+    ) {
       setError("Available completions must be a whole number of at least one.");
       return;
     }
@@ -139,6 +225,19 @@ export function CampaignForm({
       setError("Choose an end date in the future.");
       return;
     }
+    let list: CheckedWinners | null = null;
+    if (preVerified) {
+      if (!winners) {
+        setError("Wait for the winners to load, then save again.");
+        return;
+      }
+      list = checkWinners(winners, { ownerWallet: user?.walletAddress });
+      if (list.error) {
+        setWinnerErrors(list.rowErrors);
+        setError(list.error);
+        return;
+      }
+    }
     setBusy(true);
     try {
       const common = {
@@ -146,9 +245,11 @@ export function CampaignForm({
         description: description.trim(),
         instructions: instructions.trim(),
         category,
-        maxCompletions,
         endsAt: new Date(end).toISOString(),
         isPrivate,
+        ...(list
+          ? { verificationType: "PRE_VERIFIED" as const, winners: list.winners }
+          : { verificationType: "MANUAL" as const, maxCompletions }),
       };
       let input: CampaignInput;
       if (rewardType === "POINTS") {
@@ -173,7 +274,7 @@ export function CampaignForm({
       } else {
         const completerRewardWei = parseNativeAmountToWei(directReward).toString();
         const referralPoolWei = parseNativeAmountToWei(directPool).toString();
-        const runs = Number(initialFundingRuns);
+        const runs = Number(fundingRuns);
         if (
           !Number.isSafeInteger(runs) ||
           runs < 1 ||
@@ -210,7 +311,11 @@ export function CampaignForm({
       if (campaign) onSaved?.();
       else router.push(`/referrals/campaigns/${result.campaign.id}`);
     } catch (err) {
-      setError(campaignError(err));
+      const rowError = list && winnerRowError(err, list.rowKeys);
+      if (rowError) {
+        setWinnerErrors({ [rowError.key]: rowError.message });
+        setError("Check the highlighted wallets.");
+      } else setError(campaignError(err));
     } finally {
       setBusy(false);
     }
@@ -279,16 +384,23 @@ export function CampaignForm({
             maxLength={2000}
             rows={5}
             required
-            placeholder="Explain what to do, where to do it, and what proof to submit."
+            placeholder={
+              preVerified
+                ? "Explain what the reward is for and how the winners were picked."
+                : "Explain what to do, where to do it, and what proof to submit."
+            }
           />
           <span
             id="campaign-instructions-help"
             className="block text-xs text-muted-foreground"
           >
-            {category === "SOCIAL_MEDIA"
-              ? "Participants submit a link to their post or profile."
-              : "Participants submit a username or short text as proof."}{" "}
-            You review each submission yourself.
+            {preVerified
+              ? "Winners read this on your private link. Nobody submits proof."
+              : `${
+                  category === "SOCIAL_MEDIA"
+                    ? "Participants submit a link to their post or profile."
+                    : "Participants submit a username or short text as proof."
+                } You review each submission yourself.`}
           </span>
         </label>
         <fieldset className="space-y-2 text-sm">
@@ -408,10 +520,21 @@ export function CampaignForm({
                 min="1"
                 step="1"
                 required
-                value={initialFundingRuns}
-                onChange={(e) => setInitialFundingRuns(e.target.value)}
+                value={fundingRuns}
+                onChange={(e) =>
+                  preVerified
+                    ? setListFundingRuns(e.target.value)
+                    : setInitialFundingRuns(e.target.value)
+                }
               />
             </label>
+            {overfunded && (
+              <CampaignNotice>
+                That’s more than the {winnerCount(wallets)} you listed. The
+                extra stays in the campaign, and there’s no way to take it back
+                yet.
+              </CampaignNotice>
+            )}
             <p className="text-xs leading-relaxed text-muted-foreground">
               Publishing deposits the completion reward and referral pool for
               each initially funded completion into the campaign contract. The
@@ -420,18 +543,28 @@ export function CampaignForm({
           </>
         )}
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="space-y-2 text-sm">
-            <span>Available completions</span>
-            <input
-              className={campaignField}
-              type="number"
-              min="1"
-              step="1"
-              required
-              value={spots}
-              onChange={(e) => setSpots(e.target.value)}
-            />
-          </label>
+          {preVerified ? (
+            <div className="space-y-2 text-sm">
+              <p>Winners</p>
+              <p className="py-2.5 font-medium">{winnerCount(wallets)} listed</p>
+              <p className="text-xs text-muted-foreground">
+                One reward for each wallet below
+              </p>
+            </div>
+          ) : (
+            <label className="space-y-2 text-sm">
+              <span>Available completions</span>
+              <input
+                className={campaignField}
+                type="number"
+                min="1"
+                step="1"
+                required
+                value={spots}
+                onChange={(e) => setSpots(e.target.value)}
+              />
+            </label>
+          )}
           <label className="space-y-2 text-sm">
             <span id="campaign-end-label">End date and time</span>
             <input
@@ -494,9 +627,78 @@ export function CampaignForm({
             You can change this until you publish.
           </p>
         </fieldset>
+        {isPrivate && (
+          <fieldset className="space-y-2 text-sm">
+            <legend className="mb-2">How are winners picked?</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {winnerOptions.map((option) => {
+                const id = `campaign-winners-${option.type.toLowerCase()}`;
+                return (
+                  <label
+                    key={option.type}
+                    className={cn(
+                      "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors",
+                      verificationType === option.type
+                        ? "border-primary bg-primary/5"
+                        : "border-input hover:bg-secondary/40",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="campaign-winners"
+                      className="mt-1 accent-orange-500"
+                      checked={verificationType === option.type}
+                      onChange={() => setVerificationType(option.type)}
+                      aria-labelledby={id}
+                      aria-describedby={`${id}-help`}
+                    />
+                    <span>
+                      <span id={id} className="block font-medium">
+                        {option.label}
+                      </span>
+                      <span
+                        id={`${id}-help`}
+                        className="mt-0.5 block text-xs text-muted-foreground"
+                      >
+                        {option.help}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+        {preVerified &&
+          (winners ? (
+            <WinnerListFields
+              rows={winners}
+              errors={winnerErrors}
+              onChange={(rows) => {
+                setWinners(rows);
+                setWinnerErrors({});
+                setError("");
+              }}
+            />
+          ) : savedWinners.isError ? (
+            <CampaignNotice error>
+              The winners could not be loaded.{" "}
+              <Button
+                type="button"
+                variant="link"
+                onClick={() => savedWinners.refetch()}
+              >
+                Try again
+              </Button>
+            </CampaignNotice>
+          ) : (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading winners…
+            </p>
+          ))}
         {error && <CampaignNotice error>{error}</CampaignNotice>}
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" disabled={busy || (preVerified && !winners)}>
             {busy ? "Saving…" : campaign ? "Save changes" : "Save draft"}
           </Button>
           <Button
@@ -513,11 +715,14 @@ export function CampaignForm({
       <aside className={`${campaignPanel} space-y-4`}>
         <h2 className="font-semibold">Ready when you are</h2>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          Save a draft first. Review the details, then publish it with your
-          wallet to open it to participants.
+          {preVerified
+            ? "Save a draft first. Review the details, publish it with your wallet, then confirm each winner."
+            : "Save a draft first. Review the details, then publish it with your wallet to open it to participants."}
         </p>
         <div className="border-t border-border pt-4">
-          <p className="text-xs text-muted-foreground">Reward per completion</p>
+          <p className="text-xs text-muted-foreground">
+            {preVerified ? "Reward per winner" : "Reward per completion"}
+          </p>
           <p className="mt-1 text-3xl font-semibold text-primary">
             {rewardType === "POINTS"
               ? Number(points || 0).toLocaleString()
@@ -548,7 +753,7 @@ export function CampaignForm({
         )}
         <p className="text-xs leading-relaxed text-muted-foreground">
           You can edit a draft any time. Campaign details are fixed after
-          publishing.
+          publishing{preVerified && ", but you can still add winners"}.
         </p>
       </aside>
     </form>

@@ -338,6 +338,18 @@ test.each([
     functionName: "rejectCampaignFulfillment",
     args: ["0xfulfillment"],
   },
+  {
+    chainId: 31337,
+    contractAddress: "0xcontract",
+    functionName: "createPreVerifiedCampaignFulfillment",
+    args: ["0xcampaign", "0xwinner", "0x1234"],
+  },
+  {
+    chainId: 31337,
+    contractAddress: "0xcontract",
+    functionName: "completePreVerifiedCampaignFulfillment",
+    args: ["0xwinner"],
+  },
 ] as CampaignCall[])(
   "sends $functionName with the IDs provided by the API",
   async (action) => {
@@ -349,5 +361,29 @@ test.each([
         args: action.args,
       }),
     );
+  },
+);
+
+test.each([
+  {
+    chainId: 31337,
+    contractAddress: "0xcontract",
+    functionName: "createPreVerifiedCampaignFulfillment",
+    args: ["0xcampaign", "0xwinner", "0x1234"],
+  },
+  {
+    chainId: 31337,
+    contractAddress: "0xcontract",
+    functionName: "completePreVerifiedCampaignFulfillment",
+    args: ["0xwinner"],
+  },
+] as CampaignCall[])(
+  "$functionName pays nothing and is sent only once",
+  async (action) => {
+    const { result } = renderHook(useCampaignTransaction);
+    await act(() => result.current.send(action));
+    await act(() => result.current.send(action));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0][0]).not.toHaveProperty("value");
   },
 );

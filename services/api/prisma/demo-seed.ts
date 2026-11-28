@@ -166,7 +166,7 @@ function assertConfig(config: DemoConfig): void {
     if (!users.has(campaign.owner)) fail(`Unknown campaign owner ${campaign.owner}`);
     if (campaign.verificationType === "PRE_VERIFIED") {
       if (!campaign.isPrivate || !campaign.winners?.length) fail(`Pre-verified campaign ${campaign.key} must be private and list winners`);
-      // Reserving and claiming winners has no screens yet, so the seed stops at the draft
+      // Confirming and claiming winners is left to do on the website, so the seed stops at the draft
       if (campaign.publish || campaign.completions?.length) fail(`Pre-verified campaign ${campaign.key} stays an unpublished draft`);
     }
     for (const winner of campaign.winners ?? []) {

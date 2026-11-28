@@ -3,6 +3,7 @@
 // - Lives outside /referrals/campaigns, whose layout sends logged-out visitors to the welcome page
 // - Logging in or joining from here comes back to this page (see lib/return-to.ts)
 // - The code from the link goes with the proof; without it the API treats the campaign as unknown
+// - A pre-verified campaign takes no proof: its listed winners claim here with the wallet on the list
 
 "use client";
 
@@ -18,6 +19,7 @@ import { clearReturnTo, rememberReturnTo } from "@/lib/return-to";
 import { ResponsiveShell } from "@/components/layout/responsive-shell";
 import { Button } from "@/components/ui/button";
 import { ParticipantSubmission } from "@/components/campaigns/campaign-actions";
+import { WinnerClaim } from "@/components/campaigns/winner-claim";
 import {
   acceptsSubmissions,
   campaignPanel,
@@ -26,6 +28,7 @@ import {
   CampaignNotice,
   CampaignOverview,
   closedReason,
+  isPreVerified,
   privateCampaignPath,
 } from "@/components/campaigns/campaign-ui";
 
@@ -83,7 +86,11 @@ export default function PrivateCampaignPage() {
       />
       <CampaignOverview campaign={campaign} />
       {!isAuthenticated ? (
-        <JoinPrompt campaign={campaign} onLogIn={logIn} />
+        isPreVerified(campaign) ? (
+          <ClaimPrompt campaign={campaign} onLogIn={logIn} />
+        ) : (
+          <JoinPrompt campaign={campaign} onLogIn={logIn} />
+        )
       ) : isCreator(campaign, user?.walletAddress) ? (
         <CampaignNotice>
           This is your campaign, opened through its private link.{" "}
@@ -91,9 +98,13 @@ export default function PrivateCampaignPage() {
             href={`/referrals/campaigns/${campaign.id}`}
             className="underline"
           >
-            Manage it and review submissions
+            {isPreVerified(campaign)
+              ? "Manage it and confirm winners"
+              : "Manage it and review submissions"}
           </Link>
         </CampaignNotice>
+      ) : isPreVerified(campaign) ? (
+        <WinnerClaim campaign={campaign} />
       ) : (
         <ParticipantSubmission campaign={campaign} code={code} />
       )}
@@ -182,6 +193,32 @@ function JoinPrompt({
           ? "Log in or join to take part"
           : "Log in to see your submission"}
       </Button>
+    </section>
+  );
+}
+
+// A pre-verified campaign's winners only log in to claim; there is nothing to submit
+function ClaimPrompt({
+  campaign,
+  onLogIn,
+}: {
+  campaign: Campaign;
+  onLogIn: () => void;
+}) {
+  return (
+    <section className={`${campaignPanel} space-y-4`}>
+      <h2 className="text-lg font-semibold">Claim your reward</h2>
+      {campaign.status === "PAUSED" && (
+        <CampaignNotice>
+          The creator paused this campaign. Winners can claim once it resumes.
+        </CampaignNotice>
+      )}
+      <p className="text-sm leading-relaxed text-muted-foreground">
+        The creator already picked the winners by their wallets. If you’re one
+        of them, log in with that exact wallet to claim. New to the program?
+        Join with it first, and you’ll come back to this page afterwards.
+      </p>
+      <Button onClick={onLogIn}>Log in to claim</Button>
     </section>
   );
 }

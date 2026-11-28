@@ -168,6 +168,20 @@ export function useCampaignTransaction() {
               args: call.args,
             });
             break;
+          case "createPreVerifiedCampaignFulfillment":
+            hash = await writeContractAsync({
+              ...base,
+              functionName: call.functionName,
+              args: call.args,
+            });
+            break;
+          case "completePreVerifiedCampaignFulfillment":
+            hash = await writeContractAsync({
+              ...base,
+              functionName: call.functionName,
+              args: call.args,
+            });
+            break;
         }
         localStorage.setItem(storageKey, hash);
       }

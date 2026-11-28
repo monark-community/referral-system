@@ -8,7 +8,7 @@ import {
   useCampaignTransaction,
 } from "@/hooks/use-campaign-transaction";
 import { useAuth } from "@/contexts/auth-context";
-import { useRefreshCampaigns } from "@/lib/api/campaign-hooks";
+import { useCampaignWinners, useRefreshCampaigns } from "@/lib/api/campaign-hooks";
 import { ApiError } from "@/lib/api/client";
 import {
   formatNativeAmount,
@@ -36,9 +36,12 @@ import {
   CampaignLoading,
   CampaignNotice,
   closedReason,
+  isPreVerified,
+  needsFunding,
   SafeProof,
   shortWallet,
   SubmissionProgress,
+  winnerCount,
 } from "./campaign-ui";
 
 export function CampaignTransactionButton({
@@ -109,7 +112,16 @@ export function CampaignTransactionButton({
   );
 }
 
-export function CampaignFundingControls({ campaign }: { campaign: Campaign }) {
+/** Runs another part of the page asks the owner to add; a new object each time, so asking twice works. */
+export type FundingRequest = { runs: number };
+
+export function CampaignFundingControls({
+  campaign,
+  request,
+}: {
+  campaign: Campaign;
+  request?: FundingRequest | null;
+}) {
   const [runs, setRuns] = useState("1");
   const [prepared, setPrepared] = useState<{
     funding: CampaignFunding;
@@ -118,13 +130,30 @@ export function CampaignFundingControls({ campaign }: { campaign: Campaign }) {
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  useEffect(() => {
+    if (!request) return;
+    setRuns(String(request.runs));
+    setPrepared(null);
+    setError("");
+    setSuccess("");
+    document
+      .getElementById("campaign-funding")
+      ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [request]);
 
-  if (
-    campaign.reward.type !== "DIRECT" ||
-    !campaign.publishedAt ||
-    !["ACTIVE", "PAUSED"].includes(campaign.status)
-  )
-    return null;
+  // Listed winners can still claim after a pre-verified campaign ends, so it can still be topped up
+  const preVerified = isPreVerified(campaign);
+  const fundable =
+    campaign.reward.type === "DIRECT" &&
+    !!campaign.publishedAt &&
+    ["ACTIVE", "PAUSED", ...(preVerified ? ["ENDED"] : [])].includes(
+      campaign.status,
+    );
+  const winners = useCampaignWinners(campaign.id, preVerified && fundable);
+  const runsShort = winners.data?.funding?.runsShort;
+  if (!fundable || campaign.reward.type !== "DIRECT") return null;
+  const extraRuns =
+    preVerified && runsShort !== undefined && Number(runs) > runsShort;
 
   const perRun = BigInt(campaign.reward.rewardPerRunWei);
   const balance = BigInt(campaign.reward.chainBalanceWei ?? "0");
@@ -158,7 +187,7 @@ export function CampaignFundingControls({ campaign }: { campaign: Campaign }) {
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-medium">Direct campaign funding</h3>
-          {campaign.reward.chainStatus === "PENDING_FUNDING" && (
+          {(preVerified ? !!runsShort : needsFunding(campaign)) && (
             <CampaignBadge status="PENDING_FUNDING" />
           )}
         </div>
@@ -192,6 +221,15 @@ export function CampaignFundingControls({ campaign }: { campaign: Campaign }) {
           {preparing ? "Preparing…" : "Preview funding"}
         </Button>
       </form>
+      {extraRuns && (
+        <CampaignNotice>
+          {runsShort
+            ? `Only ${winnerCount(runsShort)} still ${runsShort === 1 ? "needs" : "need"} funding.`
+            : "Every winner on the list is already funded."}{" "}
+          Anything extra stays in the campaign, and there’s no way to take it
+          back yet.
+        </CampaignNotice>
+      )}
       {prepared && (
         <div className="space-y-4 rounded-lg bg-secondary/40 p-4 text-sm">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -310,7 +348,9 @@ export function CampaignStatusControls({
         <div className="rounded-lg border border-border p-4 text-sm">
           <p>
             {target === "ENDED"
-              ? "This will permanently end the campaign and stop new submissions. You can still review existing submissions."
+              ? isPreVerified(campaign)
+                ? "This will permanently end the campaign, so you can’t add more wallets. Winners already on the list can still be confirmed and claim."
+                : "This will permanently end the campaign and stop new submissions. You can still review existing submissions."
               : "This will permanently cancel this draft. It can’t be published afterwards."}
           </p>
           <div className="mt-3 flex gap-2">
