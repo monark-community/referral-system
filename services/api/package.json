@@ -33,7 +33,7 @@
     "jsonwebtoken": "^9.0.2",
     "nodemailer": "^8.0.4",
     "tsx": "^4.21.0",
-    "uuid": "^11.0.3"
+    "uuid": "^14.0.3"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
