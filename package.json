@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.51.1",
-    "concurrently": "^8.2.2",
+    "concurrently": "^10.1.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
     "viem": "^2.21.54",
