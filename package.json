@@ -36,7 +36,7 @@
     "concurrently": "^8.2.2",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
-    "viem": "^2.21.54",
+    "viem": "^2.58.10",
     "wait-on": "^9.0.4"
   }
 }
